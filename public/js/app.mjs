@@ -336,6 +336,10 @@ async function runPresetMission({ hitlDecision = null, overridePayload = null } 
     const mission = await executeMissionTransport(payload);
     if (seq !== state.requestSeq) return;
     renderMission(mission);
+  } catch (err) {
+    if (seq !== state.requestSeq) return;
+    const msg = err instanceof Error ? err.message : 'Mission execution error';
+    $('incidentSummary').textContent = `Execution halted: ${msg}`;
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -386,13 +390,18 @@ async function runCustomLabMission() {
     return;
   }
 
+  const rawStepsStr = $('labMaxStepsInput').value.trim();
+  const rawBudgetStr = $('labBudgetInput').value.trim();
+  const parsedSteps = rawStepsStr === '' ? 12 : Number(rawStepsStr);
+  const parsedBudget = rawBudgetStr === '' ? 0.08 : Number(rawBudgetStr);
+
   const payload = {
     artifactText,
     artifactType: $('labTypeSelect').value,
     filename: $('labFilenameInput').value.trim() || 'custom-artifact.txt',
     requireHitl: $('labHitlToggle').checked,
-    maxSteps: Number($('labMaxStepsInput').value) || 12,
-    budgetUsd: Number($('labBudgetInput').value) || 0.08,
+    maxSteps: Number.isFinite(parsedSteps) ? parsedSteps : 12,
+    budgetUsd: Number.isFinite(parsedBudget) ? parsedBudget : 0.08,
   };
 
   try {

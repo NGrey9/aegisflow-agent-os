@@ -142,7 +142,7 @@ export async function synthesizeExecutiveBrief({
   }
   const cleanKey = apiKey.trim();
   const chosenModel = typeof model === 'string' && model.trim().length > 0 ? model.trim() : cfg.defaultModel;
-  if (!MODEL_PATTERN.test(chosenModel)) {
+  if (!MODEL_PATTERN.test(chosenModel) || chosenModel.includes('..')) {
     throw new Error('Invalid model identifier');
   }
 

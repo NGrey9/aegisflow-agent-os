@@ -274,12 +274,44 @@ async function attachOptionalByokBrief({ provider, model, headerKey, mission, en
   }
 }
 
+function guardApiPost(req, res) {
+  const contentType = String(req.headers['content-type'] || '').toLowerCase();
+  if (!contentType.startsWith('application/json')) {
+    writeJson(res, 415, { error: 'Content-Type must be application/json' });
+    req.resume();
+    return false;
+  }
+  const origin = req.headers.origin;
+  if (origin !== undefined) {
+    let originHost = '';
+    try {
+      originHost = new URL(String(origin)).host.toLowerCase();
+    } catch {
+      writeJson(res, 403, { error: 'Malformed Origin header rejected' });
+      req.resume();
+      return false;
+    }
+    const reqHost = String(req.headers.host || '').toLowerCase();
+    if (!reqHost || originHost !== reqHost) {
+      writeJson(res, 403, { error: 'Cross-origin POST rejected' });
+      req.resume();
+      return false;
+    }
+  }
+  return true;
+}
+
 export function createAppServer({ env = process.env } = {}) {
   return http.createServer(async (req, res) => {
     const method = req.method || 'GET';
+    const rawUrl = req.url || '/';
+    if (rawUrl.startsWith('//') || rawUrl.includes('\0') || rawUrl.includes('\\')) {
+      writeJson(res, 400, { error: 'Invalid request path' });
+      return;
+    }
     let urlObj;
     try {
-      urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      urlObj = new URL(rawUrl, 'http://127.0.0.1');
     } catch {
       writeJson(res, 400, { error: 'Malformed request URL' });
       return;
@@ -319,6 +351,7 @@ export function createAppServer({ env = process.env } = {}) {
     }
 
     if (pathname === '/api/missions/run' && method === 'POST') {
+      if (!guardApiPost(req, res)) return;
       const parsed = await readJsonObjectBody(req, res);
       if (!parsed.ok) return;
       const check = validateMissionPayload(parsed.data);
@@ -350,6 +383,7 @@ export function createAppServer({ env = process.env } = {}) {
     }
 
     if (pathname === '/api/missions/stream' && method === 'POST') {
+      if (!guardApiPost(req, res)) return;
       const parsed = await readJsonObjectBody(req, res);
       if (!parsed.ok) return;
       const check = validateMissionPayload(parsed.data);
@@ -393,6 +427,7 @@ export function createAppServer({ env = process.env } = {}) {
     }
 
     if (pathname === '/api/missions/export' && method === 'POST') {
+      if (!guardApiPost(req, res)) return;
       const parsed = await readJsonObjectBody(req, res);
       if (!parsed.ok) return;
       const check = validateMissionPayload(parsed.data);
@@ -446,7 +481,12 @@ export function createAppServer({ env = process.env } = {}) {
       res.end();
       return;
     }
-    fs.createReadStream(resolved.filePath).pipe(res);
+    const stream = fs.createReadStream(resolved.filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) writeJson(res, 500, { error: 'Failed to read static asset' });
+      else res.destroy();
+    });
+    stream.pipe(res);
   });
 }
 

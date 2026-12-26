@@ -280,11 +280,29 @@ test('HTTP server E2E: APIs, SSE stream, security headers, 400 malformed JSON, 4
     });
     assert.equal(bigRes.status, 413);
 
-    // 7. Path traversal probes -> 400/403/404
-    for (const badPath of ['/%2e%2e/package.json', '/..%5cserver/http_server.mjs', '/engine/../../package.json', '/%00index.html']) {
+    // 7. Path traversal & protocol-relative URL probes -> 400/403/404
+    for (const badPath of ['//package.json', '/%2e%2e/package.json', '/..%5cserver/http_server.mjs', '/engine/../../package.json', '/%00index.html']) {
       const tRes = await fetch(`${base}${badPath}`);
       assert.ok([400, 403, 404].includes(tRes.status), `Expected 400/403/404 for ${badPath}, got ${tRes.status}`);
     }
+
+    // 7b. CSRF hardening: text/plain POST -> 415; cross-origin Origin POST -> 403
+    const plainRes = await fetch(`${base}/api/missions/run`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: JSON.stringify({ presetId: 'gha-supply-chain' }),
+    });
+    assert.equal(plainRes.status, 415);
+
+    const crossOriginRes = await fetch(`${base}/api/missions/run`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: 'https://evil.example',
+      },
+      body: JSON.stringify({ presetId: 'gha-supply-chain' }),
+    });
+    assert.equal(crossOriginRes.status, 403);
     // 8. Static UI assets & /api/providers contract
     const provRes = await fetch(`${base}/api/providers`);
     assert.equal(provRes.status, 200);
@@ -351,9 +369,59 @@ test('BYOK provider adapter parses Gemini header-auth response cleanly and redac
         return true;
       },
     );
+    await assert.rejects(
+      () => synthesizeExecutiveBrief({
+        provider: 'gemini',
+        apiKey: 'mock-gemini-header-token-999',
+        model: '../secret-model',
+        baseUrl: `http://127.0.0.1:${port}/v1beta`,
+        mission: sampleMission,
+        allowLoopback: true,
+      }),
+      /Invalid model identifier/,
+    );
   } finally {
     mockGemini.close();
   }
+});
+
+test('custom artifact edge cases: semver action tags, list-prefix event injection, and image-specific Docker tags', async () => {
+  const customWorkflow = [
+    'on: issues',
+    'jobs:',
+    '  triage:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - uses: actions/checkout@v4.1.2',
+    '      - run: echo "${{ github.event.issue.body }}"',
+  ].join('\n');
+
+  const ghaMission = await runAutonomousMission({
+    artifactText: customWorkflow,
+    artifactType: 'github_actions',
+    filename: '.github/workflows/triage.yml',
+  });
+  assert.equal(ghaMission.findingsBefore.length, 2);
+  assert.equal(ghaMission.findingsAfter.length, 0);
+  assert.equal(ghaMission.status, 'VERIFIED');
+  assert.ok(ghaMission.patchedText.includes('actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11'));
+  assert.ok(ghaMission.patchedText.includes('- env:'), 'Must preserve YAML list prefix');
+  assert.ok(ghaMission.patchedText.includes('github.event.issue.body'), 'Must preserve original event expression');
+
+  const customUbuntuDocker = [
+    'FROM ubuntu:latest',
+    'RUN apt-get update && apt-get install -y ca-certificates',
+    'CMD ["/bin/sh"]',
+  ].join('\n');
+
+  const dockerMission = await runAutonomousMission({
+    artifactText: customUbuntuDocker,
+    artifactType: 'dockerfile',
+    filename: 'Dockerfile.ubuntu',
+  });
+  assert.equal(dockerMission.status, 'VERIFIED');
+  assert.equal(dockerMission.findingsAfter.length, 0);
+  assert.ok(dockerMission.patchedText.includes('FROM ubuntu:24.04'), 'Ubuntu image must pin to ubuntu:24.04, never Node Alpine');
 });
 
 test('repository hygiene: zero secret prefixes or local user paths committed in source', () => {

@@ -66,7 +66,7 @@ export function scanGithubActions(text) {
         fixSummary: 'Replace write-all with minimal least-privilege contents: read.',
       });
     }
-    if (/uses\s*:\s*[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@(main|master|latest|v\d+)\s*$/i.test(line)) {
+    if (/uses\s*:\s*[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@(?!([0-9a-f]{40})\b)([^\s#]+)/i.test(line)) {
       findings.push({
         ruleId: 'GHA-002',
         cwe: 'CWE-829',
@@ -352,24 +352,34 @@ export function synthesizeHardenedArtifact(artifactType, originalText) {
 
   if (artifactType === 'github_actions') {
     const PINNED_SHAS = {
-      'actions/checkout': 'b4ffde65f46336ab88eb53be808477a3936bae11',
-      'actions/setup-node': '60edb5dd545a775178f52524783378180af0d1f8',
-      'docker/build-push-action': '2cdde995de11925a030ce8070c3d77a52ffcf1c0',
+      'actions/checkout': { sha: 'b4ffde65f46336ab88eb53be808477a3936bae11', label: 'pinned v4.1.1 SHA' },
+      'actions/setup-node': { sha: '60edb5dd545a775178f52524783378180af0d1f8', label: 'pinned v4.0.2 SHA' },
+      'docker/build-push-action': { sha: '2cdde995de11925a030ce8070c3d77a52ffcf1c0', label: 'pinned immutable SHA (example)' },
     };
     lines = lines.map((line) => {
       if (/permissions\s*:\s*write-all/i.test(line)) {
         const indent = line.match(/^\s*/)[0];
         return `${indent}permissions:\n${indent}  contents: read`;
       }
-      const usesMatch = line.match(/^(\s*-\s*uses\s*:\s*)([A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+)@(main|master|latest|v\d+)\s*$/i);
+      const usesMatch = line.match(/^(\s*(?:-\s*)?uses\s*:\s*)([A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+)@(?!([0-9a-f]{40})\b)([^\s#]+)/i);
       if (usesMatch) {
-        const sha = PINNED_SHAS[usesMatch[2]] ?? 'a5ac7e51b41094c92402da3b24376905380afc29';
-        return `${usesMatch[1]}${usesMatch[2]}@${sha} # pinned immutable SHA`;
+        const entry = PINNED_SHAS[usesMatch[2]] ?? {
+          sha: 'a5ac7e51b41094c92402da3b24376905380afc29',
+          label: 'pinned immutable SHA (example)',
+        };
+        return `${usesMatch[1]}${usesMatch[2]}@${entry.sha} # ${entry.label}`;
       }
-      if (/\$\{\{\s*github\.event\.(pull_request|issue|comment|head_commit)\.(title|body|message)/i.test(line)
-      && !/^\s*[A-Z0-9_]+\s*:\s*\$\{\{/.test(line)) {
+      const eventMatch = line.match(/\$\{\{\s*(github\.event\.(?:pull_request|issue|comment|head_commit)\.(?:title|body|message))\s*\}\}/i);
+      if (eventMatch && !/^\s*[A-Z0-9_]+\s*:\s*\$\{\{/.test(line)) {
+        const expr = eventMatch[1];
+        const listMatch = line.match(/^(\s*)(-\s+)/);
+        if (listMatch) {
+          const baseIndent = listMatch[1];
+          const innerIndent = `${baseIndent}${' '.repeat(listMatch[2].length)}`;
+          return `${baseIndent}- env:\n${innerIndent}  UNTRUSTED_EVENT_INPUT: \${{ ${expr} }}\n${innerIndent}run: printf 'Validating input: %s\\n' "$UNTRUSTED_EVENT_INPUT"`;
+        }
         const indent = line.match(/^\s*/)[0];
-        return `${indent}env:\n${indent}  UNTRUSTED_TITLE: \${{ github.event.pull_request.title }}\n${indent}run: printf 'Validating PR: %s\\n' "$UNTRUSTED_TITLE"`;
+        return `${indent}env:\n${indent}  UNTRUSTED_EVENT_INPUT: \${{ ${expr} }}\n${indent}run: printf 'Validating input: %s\\n' "$UNTRUSTED_EVENT_INPUT"`;
       }
       if (/(API_KEY|SECRET|TOKEN|PASSWORD)\s*:\s*['"]?[A-Za-z0-9_/-]{12,}['"]?/i.test(line) && !/\$\{\{\s*secrets\./.test(line)) {
         return line.replace(/:\s*['"]?[A-Za-z0-9_/-]{12,}['"]?/, ': ${{ secrets.DEPLOY_TOKEN }}');
@@ -399,9 +409,24 @@ export function synthesizeHardenedArtifact(artifactType, originalText) {
       );
     }
   } else if (artifactType === 'dockerfile') {
+    const PINNED_DOCKER_TAGS = {
+      node: '22.14.0-alpine3.21',
+      ubuntu: '24.04',
+      debian: '12.9-slim',
+      alpine: '3.21.3',
+      python: '3.13.2-slim-bookworm',
+      golang: '1.24.1-alpine3.21',
+      nginx: '1.27.4-alpine',
+      postgres: '17.4-alpine',
+      redis: '7.4.2-alpine',
+    };
     lines = lines.map((line) => {
-      if (/^\s*FROM\s+(\S+):latest\b/i.test(line)) {
-        return line.replace(/:latest\b/i, ':22.14.0-alpine3.21');
+      const fromMatch = line.match(/^(\s*FROM\s+)(\S+):latest\b(.*)$/i);
+      if (fromMatch) {
+        const repo = fromMatch[2];
+        const baseName = repo.split('/').pop().toLowerCase();
+        const tag = PINNED_DOCKER_TAGS[baseName] ?? '1.0.0-pinned';
+        return `${fromMatch[1]}${repo}:${tag}${fromMatch[3]}`;
       }
       if (/^\s*(ENV|ARG)\s+[A-Z0-9_]*(SECRET|TOKEN|KEY|PASSWORD)[A-Z0-9_]*\s*=\s*\S+/i.test(line)) {
         return '# [AegisFlow] Removed baked build-time secret — inject via runtime secret mount';
@@ -414,9 +439,13 @@ export function synthesizeHardenedArtifact(artifactType, originalText) {
       }
       return line;
     });
-    if (!/^\s*USER\s+(?!root\b)\S+/im.test(lines.join('\n'))) {
+    const joinedDocker = lines.join('\n');
+    if (!/^\s*USER\s+(?!root\b)\S+/im.test(joinedDocker)) {
       const cmdIdx = lines.findIndex((l) => /^\s*(CMD|ENTRYPOINT)\b/i.test(l));
-      const userLines = ['RUN addgroup -S app && adduser -S app -G app', 'USER app'];
+      const isAlpine = /alpine/i.test(joinedDocker);
+      const userLines = isAlpine
+        ? ['RUN addgroup -S app && adduser -S app -G app', 'USER app']
+        : ['RUN groupadd -r app && useradd -r -g app app', 'USER app'];
       if (cmdIdx >= 0) lines.splice(cmdIdx, 0, ...userLines);
       else lines.push(...userLines);
     }
