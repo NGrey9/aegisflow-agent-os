@@ -1,0 +1,16 @@
+{
+  "name": "aegisflow-agent-os",
+  "version": "1.0.0",
+  "description": "AegisFlow — Autonomous Multi-Agent Incident & Supply-Chain Remediation Orchestrator with Deterministic Sandbox Verification and SHA-256 Execution Proofs (Zyrelyx Global AI Hackathon)",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server/http_server.mjs",
+    "dev": "node --watch server/http_server.mjs",
+    "test": "node --test tests/aegisflow.test.mjs",
+    "verify:all": "node --test tests/aegisflow.test.mjs"
+  }
+}
